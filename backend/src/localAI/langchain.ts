@@ -1,11 +1,12 @@
 import { ChatOpenAI } from "@langchain/openai";
+import { ChatGroq } from "@langchain/groq";
 import { minusTool } from "../utils/minusTool.js";
 import { addTool } from "../utils/addTool.js";
 import { ChatRequest } from "../interfaces/gemini.interface.js";
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
-import 'dotenv/config';
+import "dotenv/config";
 
-console.log("OPEN_ROUTER_API_KEY:", process.env.OPEN_ROUTER_API_KEY);
+console.log("API_KEY:", process.env.API_KEY);
 
 const toolMap: Record<string, any> = {
   add: addTool,
@@ -14,12 +15,9 @@ const toolMap: Record<string, any> = {
 
 const chatSessions = new Map();
 
-const model = new ChatOpenAI({
-  modelName: "google/gemma-4-31b-it:free", // This is a free model you can test with
-  apiKey: process.env.OPEN_ROUTER_API_KEY,
-  configuration: {
-    baseURL: "https://openrouter.ai/api/v1",
-  },
+const model = new ChatGroq({
+  model: process.env.MODEL_NAME || "",
+  apiKey: process.env.API_KEY || "",
 });
 
 const ai = model.bindTools([addTool, minusTool]);
