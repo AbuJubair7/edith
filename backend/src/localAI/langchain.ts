@@ -1,26 +1,32 @@
-import { ChatOpenAI } from "@langchain/openai";
 import { ChatGroq } from "@langchain/groq";
-import { minusTool } from "../utils/minusTool.js";
+import { createToolCallingAgent, AgentExecutor } from "@langchain/classic/agents";
+import { ChatPromptTemplate, MessagesPlaceholder } from "@langchain/core/prompts";
+import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { addTool } from "../utils/addTool.js";
+import { minusTool } from "../utils/minusTool.js";
+import { multiplyTool } from "../utils/multiplyTool.js";
+import { divideTool } from "../utils/divideTool.js";
 import { ChatRequest } from "../interfaces/gemini.interface.js";
-import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import "dotenv/config";
 
-console.log("API_KEY:", process.env.API_KEY);
+const tools = [addTool, minusTool, multiplyTool, divideTool];
 
-const toolMap: Record<string, any> = {
-  add: addTool,
-  minus: minusTool,
-};
-
-const chatSessions = new Map();
+const prompt = ChatPromptTemplate.fromMessages([
+  ["system", "You are a helpful assistant. Use tools when needed."],
+  new MessagesPlaceholder("chat_history"),
+  ["human", "{input}"],
+  new MessagesPlaceholder("agent_scratchpad"),
+]);
 
 const model = new ChatGroq({
   model: process.env.MODEL_NAME || "",
   apiKey: process.env.API_KEY || "",
 });
 
-const ai = model.bindTools([addTool, minusTool]);
+const agent = await createToolCallingAgent({ llm: model, tools, prompt });
+const executor = new AgentExecutor({ agent, tools });
+
+const chatSessions = new Map<string, (HumanMessage | AIMessage)[]>();
 
 export const getLocalChatResponse = async (
   user: ChatRequest,
@@ -31,53 +37,41 @@ export const getLocalChatResponse = async (
     chatSessions.set(user.name, []);
   }
 
-  let chatHistory = chatSessions.get(user.name);
+  let chatHistory = chatSessions.get(user.name)!;
 
   if (chatHistory.length > 10) {
     chatHistory = chatHistory.slice(-10);
     chatSessions.set(user.name, chatHistory);
   }
 
-  let finalMessage = user.message;
-  chatHistory.push(new HumanMessage(finalMessage));
-  let endProcessing = false;
+  chatHistory.push(new HumanMessage(user.message));
 
-  while (!endProcessing) {
-    const response = await ai.invoke(chatHistory);
+  const eventStream = await executor.streamEvents(
+    {
+      input: user.message,
+      chat_history: chatHistory,
+    },
+    { version: "v2" }
+  );
 
-    if (response.tool_calls && response.tool_calls.length > 0) {
-      chatHistory.push(response);
-      for (const toolCall of response.tool_calls) {
-        let tool = toolMap[toolCall.name];
-        if (tool) {
-          console.log(
-            `Invoking tool: ${toolCall.name} with args:`,
-            toolCall.args,
-          );
-          const toolResult = await tool.invoke(toolCall.args);
-          chatHistory.push(
-            new ToolMessage({
-              content: toolResult.toString(),
-              tool_call_id: toolCall.id!,
-            }),
-          );
-        }
-      }
-    } else {
-      endProcessing = true;
-      let finalResponse = "";
-      const stream = await ai.stream(chatHistory);
-      for await (const chunk of stream) {
-        if (checkCancelled()) {
-          break;
-        }
-        const content = chunk.content.toString();
-        finalResponse += content;
-        onWord(content);
-      }
-      const finalAiMessage = new AIMessage(finalResponse);
-      chatHistory.push(finalAiMessage);
-      chatSessions.set(user.name, chatHistory);
+  let streamed = "";
+  
+  for await (const event of eventStream) {
+    if (checkCancelled()) break;
+    
+    // Log when a tool starts being used
+    if (event.event === "on_tool_start") {
+      console.log(`[Tool Used]: ${event.name}`);
+      console.log(`[Tool Input]:`, event.data.input);
+    }
+    
+    if (event.event === "on_chat_model_stream" && event.data.chunk?.content) {
+      const token = event.data.chunk.content;
+      streamed += token;
+      onWord(token);
     }
   }
+
+  chatHistory.push(new AIMessage(streamed));
+  chatSessions.set(user.name, chatHistory);
 };
